@@ -166,6 +166,13 @@ label{display:grid;gap:4px;font-weight:600;font-size:13px}
 .drop-prev img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .drop-txt{flex:1;display:flex;flex-direction:column;color:var(--muted);font-size:13px;min-width:0}
 .drop-txt b{color:var(--ink);font-size:14px}
+.teamform{display:grid;grid-template-columns:1.2fr 1fr auto;gap:10px;align-items:end}
+.trow{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.trow:last-child{border-bottom:0}
+.tmeta{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.tmeta small{color:var(--muted);font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+.sqlbox{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;max-height:260px;overflow:auto;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);white-space:pre;margin:10px 0 0}
+@media(max-width:820px){.teamform{grid-template-columns:1fr}}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--accent);color:var(--accent-ink);font-weight:600;padding:10px 16px;border-radius:10px;opacity:0;pointer-events:none;transition:.2s;z-index:60}
 #toast.on{opacity:1;transform:translateX(-50%)}
 canvas{width:100%;max-width:320px;align-self:center;border-radius:12px;background:var(--bg);border:1px solid var(--line);touch-action:manipulation}
@@ -203,6 +210,7 @@ canvas{width:100%;max-width:320px;align-self:center;border-radius:12px;backgroun
         <button class="btn small" id="browse" aria-pressed="false">Browse all</button>
         <button class="btn small primary" id="add">+ Add pet</button>
       </div>
+      <button class="btn small" id="teamBtn" hidden>👥 Team &amp; editors</button>
     </div>
     <div class="list" id="list"></div>
     <div class="side-foot" id="me"></div>
@@ -258,9 +266,9 @@ canvas{width:100%;max-width:320px;align-self:center;border-radius:12px;backgroun
 <script>
 const SUPABASE_URL = 'https://hxparrmqbapehkmmbhee.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh4cGFycm1xYmFwZWhrbW1iaGVlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI0Mzc4OTYsImV4cCI6MjEwODAxMzg5Nn0.xZsfgf0z14nUk4N0R3YTnO3Ka7wx-26o0vf3KJ9E1Jc';
-const ADMIN_DISCORD_IDS = ['1024720234357194814'];
-/* Extra editors who should always get in (UI only). If the role check fails for someone,
-   the "no access" screen shows their Discord ID: paste it here, e.g. ['123456789012345678'] */
+/* Owners always get in and can manage the Team page. */
+const OWNER_DISCORD_IDS = ['1024720234357194814'];
+/* Optional hard-coded editors (UI only). Normally add editors on the Team page instead. */
 const EDITOR_DISCORD_IDS = [];
 
 const supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -283,7 +291,8 @@ const petImageUrl = name => null; // e.g. `https://SOME-HOST/pets/${slug(name)}.
 
 const $=s=>document.querySelector(s);
 let hoards=[], sel=null, q='', showAll=false, detailXl=false, editId=null;
-let editor=false, currentUser=null, hasImageCol=false, accessRun=0;
+let editor=false, isOwner=false, currentUser=null, hasImageCol=false, accessRun=0;
+let view='pets', team=[], teamErr='';
 
 /* helpers */
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -324,7 +333,7 @@ function signIn(){
 }
 async function signOut(){
   await supabaseClient.auth.signOut();
-  editor=false; currentUser=null; hoards=[]; sel=null;
+  editor=false; isOwner=false; currentUser=null; hoards=[]; sel=null; view='pets'; team=[];
   setGate('out');
 }
 
@@ -337,7 +346,7 @@ function setGate(state){
     gate.innerHTML=`<div class="gate-card">${head}<p>Checking access…</p></div>`;
   } else if(state==='denied'){
     gate.innerHTML=`<div class="gate-card">${head}<p>${esc(currentUser?userName(currentUser):'')}</p>
-      <p>The editor role check didn't pass for this account, so the pets menu is locked.</p>
+      <p>This account isn't an editor yet, so the pets menu is locked. Send the owner the Discord ID below to get added.</p>
       <div class="diag">Discord ID: ${esc(accessInfo.id||'unknown')}<br>${esc(accessInfo.reason||'No reason returned.')}</div>
       <button class="btn primary big" id="gRetry">Try again</button>
       <button class="btn ghost" id="gOut">Sign out</button></div>`;
@@ -346,7 +355,7 @@ function setGate(state){
   } else {
     gate.innerHTML=`<div class="gate-card">${head}<p>Admin panel</p>
       <button class="btn primary big" id="gIn">Sign in with Discord</button>
-      <p class="fine">Only members with the editor role can open the pets menu.</p></div>`;
+      <p class="fine">Only the owner and approved editors can open the pets menu.</p></div>`;
     $('#gIn').onclick=signIn;
   }
 }
@@ -383,15 +392,29 @@ async function updateAccess(session){
   currentUser=user;
   setGate('loading');
   const did = getDiscordId(user);
-  let ok = ADMIN_DISCORD_IDS.includes(did) || EDITOR_DISCORD_IDS.includes(did);
+  const owner = OWNER_DISCORD_IDS.includes(did);
+  let ok = owner || EDITOR_DISCORD_IDS.includes(did);
   let reason = '';
   if(!ok){
-    const res = await checkEditorFn();
-    ok = res.ok; reason = res.reason;
+    // 1) the editors list from the Team page, checked by the database itself
+    let rpcOk = null;
+    try{
+      const { data, error } = await supabaseClient.rpc('is_editor');
+      if(!error && typeof data==='boolean') rpcOk = data;
+      else if(error) reason = 'is_editor(): '+error.message;
+    }catch(e){ reason = 'is_editor(): '+(e.message||e); }
+    if(rpcOk!==null){
+      ok = rpcOk;
+      reason = ok ? '' : 'This Discord ID is not on the editors list yet.';
+    } else {
+      // 2) database not set up yet: fall back to the old check-editor function
+      const res = await checkEditorFn();
+      ok = res.ok; reason = res.reason || reason;
+    }
   }
   if(run!==accessRun) return;
   accessInfo = { id:did, reason };
-  editor=ok;
+  editor=ok; isOwner=owner; view='pets';
   if(!ok){ setGate('denied'); return; }
   await loadFromSupabase();
   setGate('ok');
@@ -426,9 +449,10 @@ function renderAll(){ renderMe(); renderList(); renderMain(); }
 
 function renderMe(){
   if(!currentUser) return;
+  $('#teamBtn').hidden=!isOwner;
   const av = currentUser.user_metadata && currentUser.user_metadata.avatar_url;
   $('#me').innerHTML=`<span class="av">${esc(userName(currentUser)[0].toUpperCase())}${av?`<img src="${esc(av)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</span>
-    <span class="me"><b>${esc(userName(currentUser))}</b><span class="tag" style="align-self:flex-start;margin-top:2px">Editor</span></span>
+    <span class="me"><b>${esc(userName(currentUser))}</b><span class="tag" style="align-self:flex-start;margin-top:2px">${isOwner?'Owner':'Editor'}</span></span>
     <button class="btn ghost small" id="out">Sign out</button>`;
   $('#out').onclick=signOut;
 }
@@ -449,6 +473,11 @@ function renderList(){
 }
 
 function renderMain(){
+  if(view==='team' && isOwner){
+    $('#main').innerHTML = teamHtml();
+    bindMain(null);
+    return;
+  }
   const h = hoards.find(x=>x.id===sel);
   $('#main').innerHTML = h ? detailHtml(h) : overviewHtml();
   bindMain(h);
@@ -515,13 +544,14 @@ function detailHtml(h){
 }
 
 function bindMain(h){
-  const back=$('#back'); if(back) back.onclick=()=>{sel=null;renderList();renderMain()};
+  const back=$('#back'); if(back) back.onclick=()=>{sel=null;view='pets';renderList();renderMain()};
+  if(view==='team' && isOwner) bindTeam();
   const eb=$('#editBtn'); if(eb) eb.onclick=()=>openEdit(h.id);
   document.querySelectorAll('[data-xl]').forEach(b=>b.onclick=()=>{detailXl=b.dataset.xl==='1';renderMain()});
 }
 
 function openPet(id){
-  sel=String(id); detailXl=false;
+  sel=String(id); detailXl=false; view='pets';
   renderList(); renderMain();
   if(matchMedia('(max-width:820px)').matches) $('#main').scrollIntoView({behavior:'smooth'});
 }
@@ -619,6 +649,129 @@ $('#del').onclick=async ()=>{
   $('#editD').close();
   toast('Pet removed');
   renderAll();
+};
+
+/* ---------- TEAM (owner only): add editors by Discord ID ---------- */
+const SETUP_SQL = `-- Run once in Supabase > SQL Editor
+
+-- 1) The team list
+create table if not exists public.editors (
+  discord_id text primary key,
+  label text,
+  added_at timestamptz not null default now()
+);
+alter table public.editors enable row level security;
+
+-- 2) Helpers that read the signed-in user's Discord ID from Supabase Auth (cannot be faked)
+create or replace function public.my_discord_id() returns text
+language sql stable security definer set search_path = public, auth as $$
+  select coalesce(identity_data->>'provider_id', identity_data->>'sub')
+  from auth.identities
+  where user_id = auth.uid() and provider = 'discord'
+  limit 1
+$$;
+
+create or replace function public.is_owner() returns boolean
+language sql stable security definer set search_path = public, auth as $$
+  select coalesce(public.my_discord_id() = '${OWNER_DISCORD_IDS[0]}', false)
+$$;
+
+create or replace function public.is_editor() returns boolean
+language sql stable security definer set search_path = public, auth as $$
+  select public.is_owner() or exists (
+    select 1 from public.editors where discord_id = public.my_discord_id()
+  )
+$$;
+
+grant execute on function public.my_discord_id(), public.is_owner(), public.is_editor() to authenticated;
+
+-- 3) Rules
+create policy "team can read" on public.editors for select using (public.is_editor());
+create policy "owner manages team" on public.editors for all
+  using (public.is_owner()) with check (public.is_owner());
+
+alter table public.hoards enable row level security;
+create policy "editors manage hoards" on public.hoards for all
+  using (public.is_editor()) with check (public.is_editor());
+
+-- 4) Then delete any older policies on hoards (Authentication > Policies), e.g. "anyone can read".`;
+
+async function loadTeam(){
+  teamErr='';
+  const { data, error } = await supabaseClient.from('editors').select('*').order('added_at',{ascending:true});
+  if(error){
+    teamErr = (['42P01','PGRST205'].includes(error.code) || /does not exist|schema cache/i.test(error.message)) ? 'missing' : error.message;
+    team=[];
+    return;
+  }
+  team=data||[];
+}
+
+function teamHtml(){
+  const owners = OWNER_DISCORD_IDS.map(id=>`<div class="trow"><span class="av">♛</span>
+    <div class="tmeta"><b>Owner</b><small>${esc(id)}</small></div><span class="tag">Owner</span></div>`).join('');
+  const rows = team.map(t=>`<div class="trow"><span class="av">${esc((t.label||'E')[0].toUpperCase())}</span>
+    <div class="tmeta"><b>${esc(t.label||'Editor')}</b><small>${esc(t.discord_id)}</small></div>
+    <span class="tag">Editor</span><button class="btn ghost small danger" data-rm="${esc(t.discord_id)}">Remove</button></div>`).join('');
+  const setup = teamErr==='missing'
+    ? `<div class="panel"><h3>One-time setup <button class="btn small" id="copySql">Copy SQL</button></h3>
+        <p class="fine">The editors list needs a table in Supabase first. Copy this, paste it into Supabase → SQL Editor, run it once, then come back and reload.</p>
+        <pre class="sqlbox">${esc(SETUP_SQL)}</pre></div>`
+    : teamErr ? `<div class="panel"><div class="diag">Could not load the team: ${esc(teamErr)}</div></div>` : '';
+  const disabled = teamErr ? 'disabled' : '';
+  return `<div class="crumb"><button class="btn ghost small" id="back">← Overview</button></div>
+  <h2>Team &amp; editors</h2>
+  <p class="sub">Editors you add here can sign in with Discord and use the pets menu. Only owners see this page.</p>
+  ${setup}
+  <div class="panel"><h3>Add an editor</h3>
+    <form id="teamForm" class="teamform">
+      <label>Discord user ID<input class="f" id="tId" inputmode="numeric" placeholder="e.g. 123456789012345678" required pattern="[0-9]{15,25}" ${disabled}></label>
+      <label>Name (optional)<input class="f" id="tName" placeholder="So you remember who it is" ${disabled}></label>
+      <button class="btn primary" type="submit" ${disabled}>Add editor</button>
+    </form>
+    <p class="fine" style="margin-top:10px">To find an ID: in Discord open Settings → Advanced and turn on Developer Mode, then right-click the person and choose Copy User ID. They can also sign in once and read their ID off the "no access" screen.</p>
+  </div>
+  <div class="panel"><h3>People with access <span class="tag">${OWNER_DISCORD_IDS.length+team.length}</span></h3>
+    ${owners}${rows}</div>`;
+}
+
+function bindTeam(){
+  const cs=$('#copySql');
+  if(cs) cs.onclick=()=>navigator.clipboard.writeText(SETUP_SQL).then(()=>toast('SQL copied'),()=>toast('Could not copy. Select the text instead.'));
+  const form=$('#teamForm');
+  if(form) form.onsubmit=async e=>{
+    e.preventDefault();
+    if(!isOwner) return;
+    const id=$('#tId').value.trim(), label=$('#tName').value.trim()||null;
+    if(!/^\d{15,25}$/.test(id)){ toast('A Discord ID is 17 to 20 digits'); return; }
+    if(OWNER_DISCORD_IDS.includes(id)){ toast('That ID is already an owner'); return; }
+    if(team.some(t=>t.discord_id===id)){ toast('That ID is already an editor'); return; }
+    const { error } = await supabaseClient.from('editors').insert([{ discord_id:id, label }]);
+    if(error){ toast('Could not add: '+error.message); return; }
+    toast('Editor added');
+    await loadTeam(); renderMain();
+  };
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{
+    if(!isOwner) return;
+    if(!b.dataset.arm){ // two-step remove
+      b.dataset.arm='1'; b.textContent='Click again to remove';
+      setTimeout(()=>{ if(b.isConnected){ delete b.dataset.arm; b.textContent='Remove'; } },3000);
+      return;
+    }
+    const { error } = await supabaseClient.from('editors').delete().eq('discord_id',b.dataset.rm);
+    if(error){ toast('Could not remove: '+error.message); return; }
+    toast('Editor removed');
+    await loadTeam(); renderMain();
+  });
+}
+
+$('#teamBtn').onclick=async()=>{
+  if(!isOwner) return;
+  view='team'; sel=null;
+  renderList(); renderMain();
+  await loadTeam();
+  if(view==='team') renderMain();
+  if(matchMedia('(max-width:820px)').matches) $('#main').scrollIntoView({behavior:'smooth'});
 };
 
 /* ---------- PET IMAGE: drag & drop, browse, paste or URL ---------- */
