@@ -155,6 +155,17 @@ label{display:grid;gap:4px;font-weight:600;font-size:13px}
 .vgrid .f{height:34px}
 .chk{display:flex;align-items:center;gap:8px;font-weight:500}
 .chk input{accent-color:var(--accent)}
+.fine{font-size:12px;color:var(--muted);margin:0}
+.fine code,.diag{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+.fine code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 5px;color:var(--ink)}
+.diag{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;word-break:break-word;text-align:left;width:100%;color:var(--muted)}
+.drop{display:flex;align-items:center;gap:14px;border:1.5px dashed var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;transition:border-color .15s,background .15s}
+.drop:hover,.drop.over{border-color:var(--accent);background:var(--glow)}
+.drop.off{opacity:.45;cursor:not-allowed}
+.drop-prev{width:64px;height:64px;border-radius:12px;background:var(--bg);border:1px solid var(--line);display:grid;place-items:center;font-size:22px;color:var(--muted);overflow:hidden;flex:none;position:relative}
+.drop-prev img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.drop-txt{flex:1;display:flex;flex-direction:column;color:var(--muted);font-size:13px;min-width:0}
+.drop-txt b{color:var(--ink);font-size:14px}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--accent);color:var(--accent-ink);font-weight:600;padding:10px 16px;border-radius:10px;opacity:0;pointer-events:none;transition:.2s;z-index:60}
 #toast.on{opacity:1;transform:translateX(-50%)}
 canvas{width:100%;max-width:320px;align-self:center;border-radius:12px;background:var(--bg);border:1px solid var(--line);touch-action:manipulation}
@@ -210,7 +221,17 @@ canvas{width:100%;max-width:320px;align-self:center;border-radius:12px;backgroun
         <label>Roblox ID<input class="f" id="fRoblox" inputmode="numeric" pattern="[0-9]+" required></label>
         <label>Discord user (optional)<input class="f" id="fDisc"></label>
       </div>
-      <label id="imgField" hidden>Pet image URL (optional)<input class="f" id="fImg" type="url" placeholder="https://…"></label>
+      <div id="imgField" style="display:grid;gap:8px">
+        <span style="font-weight:600;font-size:13px">Pet image (optional)</span>
+        <div class="drop" id="drop" tabindex="0" role="button" aria-label="Pet image: drop a file here, click to browse, or paste one">
+          <div class="drop-prev" id="dropPrev">🖼</div>
+          <div class="drop-txt"><b>Drop an image here</b><span>or click to browse · or paste with Ctrl+V</span></div>
+          <button type="button" class="btn ghost small" id="dropClear" hidden>Remove</button>
+          <input type="file" id="imageInput" accept="image/*" hidden>
+        </div>
+        <label>Or use an image URL<input class="f" id="fImg" type="url" placeholder="https://…"></label>
+        <p class="fine" id="imgNote" hidden>Images are off because the <code>hoards</code> table has no <code>image</code> column. Run this once in the Supabase SQL editor: <code>alter table hoards add column image text;</code></p>
+      </div>
       <label class="chk"><input type="checkbox" id="fMaj"> Majority circulation</label>
       <div class="vgrid" id="vgrid"></div>
     </div>
@@ -238,6 +259,9 @@ canvas{width:100%;max-width:320px;align-self:center;border-radius:12px;backgroun
 const SUPABASE_URL = 'https://hxparrmqbapehkmmbhee.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh4cGFycm1xYmFwZWhrbW1iaGVlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI0Mzc4OTYsImV4cCI6MjEwODAxMzg5Nn0.xZsfgf0z14nUk4N0R3YTnO3Ka7wx-26o0vf3KJ9E1Jc';
 const ADMIN_DISCORD_IDS = ['1024720234357194814'];
+/* Extra editors who should always get in (UI only). If the role check fails for someone,
+   the "no access" screen shows their Discord ID: paste it here, e.g. ['123456789012345678'] */
+const EDITOR_DISCORD_IDS = [];
 
 const supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
@@ -313,9 +337,12 @@ function setGate(state){
     gate.innerHTML=`<div class="gate-card">${head}<p>Checking access…</p></div>`;
   } else if(state==='denied'){
     gate.innerHTML=`<div class="gate-card">${head}<p>${esc(currentUser?userName(currentUser):'')}</p>
-      <p>This account doesn't have the editor role, so the pets menu is locked.</p>
-      <button class="btn big" id="gOut">Sign out</button></div>`;
+      <p>The editor role check didn't pass for this account, so the pets menu is locked.</p>
+      <div class="diag">Discord ID: ${esc(accessInfo.id||'unknown')}<br>${esc(accessInfo.reason||'No reason returned.')}</div>
+      <button class="btn primary big" id="gRetry">Try again</button>
+      <button class="btn ghost" id="gOut">Sign out</button></div>`;
     $('#gOut').onclick=signOut;
+    $('#gRetry').onclick=async()=>{ const { data } = await supabaseClient.auth.getSession(); updateAccess(data.session); };
   } else {
     gate.innerHTML=`<div class="gate-card">${head}<p>Admin panel</p>
       <button class="btn primary big" id="gIn">Sign in with Discord</button>
@@ -324,19 +351,46 @@ function setGate(state){
   }
 }
 
+let accessInfo={id:'',reason:''};
+
+/* Asks the check-editor edge function. Accepts a few response shapes, retries once on errors,
+   and returns the reason so the no-access screen can show it. */
+async function checkEditorFn(){
+  const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('check-editor timed out')),ms))]);
+  let reason='';
+  for(let attempt=0; attempt<2; attempt++){
+    try{
+      const { data, error } = await withTimeout(supabaseClient.functions.invoke('check-editor'), 8000);
+      if(error){
+        reason = error.message || 'check-editor returned an error';
+        try{ if(error.context && error.context.json){ const j=await error.context.json(); reason += ' - '+(j.error||j.message||JSON.stringify(j)); } }catch(_){}
+        continue;
+      }
+      const d = data && typeof data==='object' && data.data && typeof data.data==='object' ? data.data : data;
+      const flag = d && (d.isEditor ?? d.is_editor ?? d.editor ?? d.allowed ?? d.hasRole);
+      if(typeof flag==='boolean') return { ok:flag, reason: flag ? '' : 'check-editor says this account has no editor role.' };
+      if(d && typeof d.role==='string') return { ok:['editor','admin'].includes(d.role.toLowerCase()), reason:'check-editor role: '+d.role };
+      return { ok:false, reason:'Unexpected check-editor response: '+JSON.stringify(data) };
+    }catch(e){ reason = e.message || String(e); }
+  }
+  return { ok:false, reason };
+}
+
 async function updateAccess(session){
   const run=++accessRun;
   const user = session ? session.user : null;
   if(!user){ currentUser=null; editor=false; setGate('out'); return; }
   currentUser=user;
   setGate('loading');
-  const isAdmin = ADMIN_DISCORD_IDS.includes(getDiscordId(user));
-  let ok = isAdmin;
-  try{
-    const { data, error } = await supabaseClient.functions.invoke('check-editor');
-    if(!error && data && typeof data.isEditor==='boolean') ok = data.isEditor || isAdmin;
-  }catch(e){}
+  const did = getDiscordId(user);
+  let ok = ADMIN_DISCORD_IDS.includes(did) || EDITOR_DISCORD_IDS.includes(did);
+  let reason = '';
+  if(!ok){
+    const res = await checkEditorFn();
+    ok = res.ok; reason = res.reason;
+  }
   if(run!==accessRun) return;
+  accessInfo = { id:did, reason };
   editor=ok;
   if(!ok){ setGate('denied'); return; }
   await loadFromSupabase();
@@ -350,7 +404,8 @@ async function loadFromSupabase(){
   try{
     const { data, error } = await supabaseClient.from('hoards').select('*');
     if(error){ toast('Could not load pets: '+error.message); return; }
-    hasImageCol = (data||[]).some(r=>'image' in r);
+    const probe = await supabaseClient.from('hoards').select('image').limit(1);
+    hasImageCol = !probe.error;
     hoards = (data||[]).map(item=>({
       id:String(item.id),
       pet:item.pet_name||'Unnamed',
@@ -501,8 +556,7 @@ function openEdit(id){
   $('#fRoblox').value=h?h.roblox:'';
   $('#fDisc').value=h?h.disc:'';
   $('#fMaj').checked=!!(h&&h.maj);
-  $('#imgField').hidden=!hasImageCol;
-  $('#fImg').value=h?h.image:'';
+  initImageField(h?h.image:'');
 
   const grp=(t,ks)=>`<h4>${t}</h4>`+ks.map(([k,l])=>{
     const val=h?(h.v||{})[k]:null, c=getCount(val), tr=getTrend(val);
@@ -527,7 +581,11 @@ $('#form').onsubmit=async e=>{
     is_majority:$('#fMaj').checked,
     variants:v
   };
-  if(hasImageCol) d.image=$('#fImg').value.trim()||null;
+  const saveBtn=$('#form button[type=submit]');
+  saveBtn.disabled=true;
+  try{ if(hasImageCol) d.image = await resolveImage(d.pet_name); }
+  catch(err){ toast('Image failed: '+err.message); return; }
+  finally{ saveBtn.disabled=false; }
 
   let savedId=editId;
   if(editId){
@@ -562,6 +620,101 @@ $('#del').onclick=async ()=>{
   toast('Pet removed');
   renderAll();
 };
+
+/* ---------- PET IMAGE: drag & drop, browse, paste or URL ---------- */
+let pendingImg=null; // {blob,url} chosen but not saved yet
+const MAX_IMG=256;
+
+function setPending(p){
+  if(pendingImg) URL.revokeObjectURL(pendingImg.url);
+  pendingImg=p;
+  updateImgPreview();
+}
+function updateImgPreview(){
+  const src = pendingImg ? pendingImg.url : $('#fImg').value.trim();
+  $('#dropPrev').innerHTML = src ? `<img src="${esc(src)}" alt="" onerror="this.remove()">` : '🖼';
+  $('#dropClear').hidden = !src;
+}
+function initImageField(current){
+  setPending(null);
+  $('#fImg').value = current || '';
+  $('#drop').classList.toggle('off', !hasImageCol);
+  $('#fImg').disabled = !hasImageCol;
+  $('#imgNote').hidden = hasImageCol;
+  updateImgPreview();
+}
+
+function imgFromFile(file){
+  return new Promise((res,rej)=>{
+    const u=URL.createObjectURL(file), i=new Image();
+    i.onload=()=>{URL.revokeObjectURL(u);res(i)};
+    i.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('unreadable image'))};
+    i.src=u;
+  });
+}
+const loadBitmap = file => window.createImageBitmap ? createImageBitmap(file).catch(()=>imgFromFile(file)) : imgFromFile(file);
+
+async function handleFile(file){
+  if(!hasImageCol){ toast('Add the image column first (see the note under the image box)'); return; }
+  if(!file || !file.type.startsWith('image/')){ toast('That file is not an image'); return; }
+  if(file.size>15*1024*1024){ toast('Image is over 15 MB'); return; }
+  try{
+    const bmp = await loadBitmap(file);
+    const s = Math.min(bmp.width,bmp.height);
+    if(!s) throw new Error('empty');
+    const c=document.createElement('canvas');
+    c.width=c.height=Math.min(MAX_IMG,s);
+    c.getContext('2d').drawImage(bmp,(bmp.width-s)/2,(bmp.height-s)/2,s,s,0,0,c.width,c.height);
+    const blob = await new Promise(r=>c.toBlob(r,'image/webp',.88));
+    if(!blob) throw new Error('encode failed');
+    $('#fImg').value='';
+    setPending({blob,url:URL.createObjectURL(blob)});
+  }catch(e){ toast('Could not read that image'); }
+}
+
+const blobToDataUrl = blob => new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(new Error('read failed')); r.readAsDataURL(blob); });
+
+/* Tries the "pet-images" Storage bucket first; if it isn't set up, stores the small image
+   directly in the table's image column so it still works. */
+async function resolveImage(name){
+  if(!pendingImg) return $('#fImg').value.trim() || null;
+  const blob = pendingImg.blob;
+  const ext = blob.type==='image/png' ? 'png' : 'webp';
+  const path = `${slug(name)||'pet'}-${Date.now()}.${ext}`;
+  try{
+    const { error } = await supabaseClient.storage.from('pet-images').upload(path, blob, { contentType: blob.type });
+    if(!error){
+      const { data } = supabaseClient.storage.from('pet-images').getPublicUrl(path);
+      return data.publicUrl;
+    }
+  }catch(e){}
+  return await blobToDataUrl(blob);
+}
+
+const dropEl=$('#drop');
+dropEl.onclick=e=>{ if(e.target.closest('#dropClear')) return; if(hasImageCol) $('#imageInput').click(); else toast('Add the image column first'); };
+dropEl.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); dropEl.click(); } };
+$('#imageInput').onchange=e=>{ handleFile(e.target.files[0]); e.target.value=''; };
+['dragenter','dragover'].forEach(ev=>dropEl.addEventListener(ev,e=>{ e.preventDefault(); if(hasImageCol) dropEl.classList.add('over'); }));
+['dragleave','drop'].forEach(ev=>dropEl.addEventListener(ev,e=>{ e.preventDefault(); dropEl.classList.remove('over'); }));
+dropEl.addEventListener('drop',e=>{
+  const f=[...(e.dataTransfer.files||[])].find(f=>f.type.startsWith('image/'));
+  if(f){ handleFile(f); return; }
+  // dragged an image from another web page
+  const url=(e.dataTransfer.getData('text/uri-list')||e.dataTransfer.getData('text/plain')||'').split('\n')[0].trim();
+  if(hasImageCol && /^https?:\/\//.test(url)){ setPending(null); $('#fImg').value=url; updateImgPreview(); }
+});
+$('#dropClear').onclick=e=>{ e.stopPropagation(); setPending(null); $('#fImg').value=''; updateImgPreview(); };
+$('#fImg').addEventListener('input',()=>{ if(pendingImg) setPending(null); else updateImgPreview(); });
+document.addEventListener('paste',e=>{
+  if(!$('#editD').open) return;
+  const f=[...((e.clipboardData&&e.clipboardData.files)||[])].find(f=>f.type.startsWith('image/'));
+  if(f){ e.preventDefault(); handleFile(f); }
+});
+// stop the browser from opening a file that is dropped outside the box
+['dragover','drop'].forEach(ev=>window.addEventListener(ev,e=>{
+  if(e.dataTransfer && [...e.dataTransfer.types].includes('Files') && !(e.target.closest && e.target.closest('#drop'))) e.preventDefault();
+}));
 
 /* ---------- EASTER EGG ---------- */
 let clicks=[];
@@ -617,7 +770,7 @@ if(supabaseClient){
     if(event==='TOKEN_REFRESHED') return;
     // ignore repeat events for a user who is already in
     if(editor && session && currentUser && session.user.id===currentUser.id) return;
-    updateAccess(session);
+    setTimeout(()=>updateAccess(session),0);
   });
 } else {
   $('#gate').innerHTML=`<div class="gate-card"><div class="logo">P</div><h1>PletHoards</h1><p>Couldn't load the sign-in library. Check your connection and reload.</p></div>`;
