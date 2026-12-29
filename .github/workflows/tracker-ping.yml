@@ -11,6 +11,6 @@ jobs:
     steps:
       - name: Hit Supabase Edge Function
         run: |
-          curl -X POST "https://hxparrmqbapehkmmbhee.supabase.co/functions/v1/track-monolith" \
+          curl --fail-with-body -X POST "https://hxparrmqbapehkmmbhee.supabase.co/functions/v1/dynamic-handler" \
                -H "Content-Type: application/json" \
                -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imh4cGFycm1xYmFwZWhrbW1iaGVlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI0Mzc4OTYsImV4cCI6MjEwODAxMzg5Nn0.xZsfgf0z14nUk4N0R3YTnO3Ka7wx-26o0vf3KJ9E1Jc"
